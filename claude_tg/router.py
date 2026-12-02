@@ -270,7 +270,7 @@ class Router:
             return
         target, _, body = rest.partition(" ")
         if not target:
-            self.say("Use: /launch <session> [first message]. Can be launched: " + ", ".join(self._launchable()))
+            self._pick("launch")
             return
         names = self._launchable()
         exact = [n for n in names if n.lower() == target.lower()]
@@ -307,8 +307,7 @@ class Router:
     # -- stopping ---------------------------------------------------------------
     def _stop_cmd(self, target: str) -> None:
         if not target:
-            self.say("Use: /stop <session>. Running: " + (", ".join(sorted(self.running() & set(self.candidates())))
-                                                          or "none"))
+            self._pick("stop")
             return
         session, err = self.resolve(target.split()[0])
         if not session:
@@ -342,16 +341,39 @@ class Router:
         with self._stop_lock:
             return self.stop_requests.pop(session, None) is not None
 
+    def _session_buttons(self, launch: bool = True, stop: bool = True) -> list[list[dict]]:
+        """One button per session: launch the stopped ones that can be launched, stop the running
+        ones. (Tapping "/launch" inside message text would send it with no session name.)"""
+        live = self.running()
+        rows = []
+        for n in self.candidates():
+            if launch and n not in live and n in self._launchable():
+                rows.append([{"text": f"▶ Launch {n}", "callback_data": f"wl:{n}"[:64]}])
+            elif stop and n in live and n not in self.stop_requests:
+                rows.append([{"text": f"■ Stop {n}", "callback_data": f"ws:{n}"[:64]}])
+        return rows[:MAX_BUTTONS * 2]
+
+    def _pick(self, what: str) -> None:
+        """/launch or /stop with no session: offer buttons."""
+        rows = self._session_buttons(launch=what == "launch", stop=what == "stop")
+        if not rows:
+            self.say("Nothing to launch: every launchable session is running." if what == "launch"
+                     else "No sessions are running.")
+            return
+        self.say(f"Which session should I {what}?", reply_markup={"inline_keyboard": rows})
+
     def _who(self) -> None:
         live = self.running()
         lines = []
         for n in self.candidates():
             state = "running" if n in live else (
-                "not running, /launch-able" if n in self._launchable() else "not running")
+                "not running, can be launched" if n in self._launchable() else "not running")
             unread = self.store.unread_count(n)
-            stopping = ", waiting to confirm /stop" if n in self.stop_requests else ""
+            stopping = ", waiting for it to confirm stopping" if n in self.stop_requests else ""
             lines.append(f"• {n}: {state}" + (f", {unread} unread" if unread else "") + stopping)
-        self.say("Sessions:\n" + ("\n".join(lines) if lines else "none"))
+        rows = self._session_buttons()
+        self.say("Sessions:\n" + ("\n".join(lines) if lines else "none"),
+                 reply_markup={"inline_keyboard": rows} if rows else None)
 
     def _ask_which(self, content: str, message_id: int | None) -> None:
         running = self.running()
@@ -374,6 +396,21 @@ class Router:
         data = cq.get("data") or ""
         if data.startswith("l:") or data == "q:":
             self._launch_button(cq, data, msg)
+            return
+        if data.startswith(("wl:", "ws:")):
+            name = data[3:]
+            if name not in self.candidates():
+                self._answer(cq, "That session isn't allowed.")
+                return
+            if data.startswith("wl:"):
+                if not self.launcher or name not in self._launchable():
+                    self._answer(cq, "That session can't be launched.")
+                    return
+                self._answer(cq, f"Launching {name}")
+                self._do_launch(name)
+            else:
+                self._answer(cq, f"Asking {name} to stop")
+                self._stop_cmd(name)
             return
         parts = data.split(":", 2)
         if len(parts) != 3 or parts[0] != "r" or not parts[1].isdigit():
