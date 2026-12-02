@@ -222,3 +222,19 @@ def test_who_buttons_are_gated_and_checked(lh):
     _press(lh, "wl:notallowed")
     _press(lh, "ws:evil")
     assert lh.f.opened == [] and lh.router.stop_requests == {}
+
+
+@pytest.mark.parametrize("rc,closes", [(143, True), (137, True), (0, False), (1, False)])
+def test_window_closes_only_when_stop_closed_claude(tmp_path, rc, closes):
+    import subprocess
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "claude").write_text(f"#!/bin/bash\nexit {rc}\n")
+    (bindir / "claude").chmod(0o755)
+    prompt = tmp_path / "p"
+    prompt.write_text("hi")
+    script = INNER.replace("exec bash -i", "echo SHELL-STAYS")
+    out = subprocess.run(["bash", "-c", script, "name", str(prompt), "auto"], capture_output=True, text=True,
+                         env={"PATH": f"{bindir}:/usr/bin:/bin"}, timeout=10).stdout
+    assert ("SHELL-STAYS" not in out) == closes
+    assert not prompt.exists()

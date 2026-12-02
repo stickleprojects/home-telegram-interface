@@ -82,6 +82,8 @@ class Router:
         self.now = now
         self.launcher = launcher
         self.schedule = schedule
+        self._waiting: dict[str, int] = {}  # session -> number of `tg wait` calls open now
+        self._wait_ended: dict[str, float] = {}  # session -> when its last `tg wait` call ended
         self.stop_requests: dict[str, float] = {}  # session -> when /stop was sent
         self._stop_msgs: dict[str, int] = {}  # session -> inbox id of the request
         self._stop_lock = threading.Lock()
@@ -147,6 +149,9 @@ class Router:
         self.store.put("last_target", session)
         log.info("queued a message for %s (%d chars)", session, len(text))
         self.react(tg_message_id, QUEUED)
+        note = self._not_listening_note(session)
+        if note:
+            self.say(f"⚠️ {note}", reply_to=tg_message_id)
 
     # -- entry points --------------------------------------------------------
     def tick(self) -> None:
@@ -311,6 +316,28 @@ class Router:
                     {"text": "Just queue it", "callback_data": "q:"}]]
         self.say(f"{name} isn't running. Start it?", reply_markup={"inline_keyboard": buttons}, reply_to=reply_to)
 
+    # -- listening --------------------------------------------------------------
+    def wait_started(self, session: str) -> None:
+        with self._stop_lock:
+            self._waiting[session] = self._waiting.get(session, 0) + 1
+
+    def wait_ended(self, session: str) -> None:
+        with self._stop_lock:
+            self._waiting[session] = max(0, self._waiting.get(session, 0) - 1)
+            self._wait_ended[session] = self.now()
+
+    def is_listening(self, session: str) -> bool:
+        """Is a `tg wait` open for this session? (tg wait reconnects every 10 minutes; a call that
+        ended in the last 15 s still counts, to cover that gap.)"""
+        with self._stop_lock:
+            return self._waiting.get(session, 0) > 0 or self.now() - self._wait_ended.get(session, -1e9) < 15
+
+    def _not_listening_note(self, session: str) -> str:
+        if session not in self.running() or self.is_listening(session):
+            return ""
+        return (f"{session} isn't listening right now (no tg wait running), so it will only see this "
+                f"when it next checks its inbox.")
+
     # -- stopping ---------------------------------------------------------------
     def _stop_cmd(self, target: str) -> None:
         if not target:
@@ -330,9 +357,11 @@ class Router:
             self.stop_requests[session] = self.now()
         self._stop_msgs[session] = self.store.add_inbox(session, STOP_REQUEST.format(owner=self.cfg.owner),
                                                         None, self.now())
-        note = "" if session in self.registry.live_names() else (
-            " It hasn't used tg yet, so it will only see this when it next checks.")
-        self.say(f"Asked {session} to get to a safe point and confirm. I'll tell you when it's closed.{note}")
+        note = self._not_listening_note(session)
+        if session not in self.registry.live_names():
+            note = "It hasn't used tg yet, so it will only see this when it next checks its inbox."
+        self.say(f"Asked {session} to get to a safe point and confirm. I'll tell you when it's closed."
+                 + (f"\n⚠️ {note} It keeps running until then." if note else ""))
         log.info("stop requested for %s", session)
         asked_at = self.stop_requests[session]
         self.schedule(STOP_TIMEOUT_SECONDS, lambda: self._stop_timeout(session, asked_at))
@@ -378,7 +407,7 @@ class Router:
         live = self.running()
         lines = []
         for n in self.candidates():
-            state = "running" if n in live else (
+            state = ("running, listening" if self.is_listening(n) else "running, not listening") if n in live else (
                 "not running, can be launched" if n in self._launchable() else "not running")
             unread = self.store.unread_count(n)
             stopping = ", waiting for it to confirm stopping" if n in self.stop_requests else ""

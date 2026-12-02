@@ -38,7 +38,11 @@ running commentary. The user wants quiet while they're away.
 - **Check without blocking:** `$TG check` prints waiting messages (exit 0), or `no messages` (exit 3).
 - **Listen:** run `$TG wait` with `run_in_background: true`. It exits when a message for this session
   arrives, which re-invokes you. After acting on it, answer with `$TG send` and start `$TG wait` again,
-  so you keep listening until the user is back. Add `--timeout SECS` to give up after a while.
+  so you keep listening until the user is back.
+- **Keep listening until the user is back at the terminal or this session is closed.** A goodbye on
+  Telegram ("closing the session", "that's all", "thanks, done") is not a reason to stop: answer it,
+  then start `$TG wait` again, because a `/stop` (which needs your answer) often follows. If you stop
+  listening, nothing on Telegram can reach you. Add `--timeout SECS` to give up after a while.
 
 Any number of sessions can wait at once; each has its own inbox, and the service routes the user's
 replies (by Telegram reply-to, `/to <session>`, or by asking them) to the right one. A message is marked
