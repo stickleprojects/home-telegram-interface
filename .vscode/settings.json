@@ -1,0 +1,20 @@
+{
+  // Workspace colour so this window is recognisable at a glance (sky blue and gold = home telegram interface)
+  "workbench.colorCustomizations": {
+    "titleBar.activeBackground": "#1F78B4",
+    "titleBar.activeForeground": "#FFFFFF",
+    "titleBar.inactiveBackground": "#145A86",
+    "titleBar.inactiveForeground": "#FFFFFFAA",
+    "activityBar.background": "#145A86",
+    "activityBar.foreground": "#F7C948",
+    "activityBar.inactiveForeground": "#FFFFFF99",
+    "activityBarBadge.background": "#F7C948",
+    "activityBarBadge.foreground": "#000000",
+    "statusBar.background": "#1F78B4",
+    "statusBar.foreground": "#FFFFFF",
+    "statusBarItem.remoteBackground": "#F7C948",
+    "statusBarItem.remoteForeground": "#000000",
+    "tab.activeBorderTop": "#F7C948"
+  },
+  "window.title": "✈️ home-telegram — ${activeEditorShort}"
+}

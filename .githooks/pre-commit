@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Refuse a commit whose staged changes contain a secret (gitleaks).
+# `make setup` points git at this folder. If gitleaks is missing the commit FAILS:
+# skipping the scan would hide the very thing it protects against.
+set -euo pipefail
+
+gl="${GITLEAKS:-}"
+if [ -z "$gl" ] && [ -x "$HOME/.local/bin/gitleaks" ]; then
+	gl="$HOME/.local/bin/gitleaks"
+fi
+if [ -z "$gl" ]; then
+	gl="$(command -v gitleaks || true)"
+fi
+if [ -z "$gl" ] || [ ! -x "$gl" ]; then
+	echo "pre-commit: gitleaks is not installed, so the commit is refused (no secret scan)." >&2
+	exit 1
+fi
+
+exec "$gl" git --pre-commit --staged --redact --no-banner

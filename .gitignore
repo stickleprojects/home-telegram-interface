@@ -1,0 +1,11 @@
+# Secrets and state live under ~/.config and ~/.local/state, never here.
+*.env
+.env*
+secrets*
+auth.json
+*.sqlite
+*.db
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

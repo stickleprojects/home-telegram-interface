@@ -1,0 +1,24 @@
+[Unit]
+Description=claude-tg: Telegram bridge for Claude Code sessions
+Documentation=https://github.com/stickleprojects/home-telegram-interface
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=@REPO@/.venv/bin/python -I @REPO@/bin/claude-tg-service
+Restart=on-failure
+RestartSec=15
+# Exit 2 = not configured yet (no token, not paired): restarting won't help.
+RestartPreventExitStatus=2
+# Shared laptop CPU: stay low priority and small.
+Nice=10
+CPUQuota=10%
+MemoryMax=150M
+NoNewPrivileges=yes
+# No PrivateTmp/PrivateUsers: in a user unit they add a user namespace, and the service then can't
+# read /proc/<pid>/cwd of the sessions it serves (that's how it names them).
+UMask=0077
+
+[Install]
+WantedBy=default.target
