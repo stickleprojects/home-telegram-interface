@@ -6,8 +6,11 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+# The repo may be on a disk mounted with nofail, which boot doesn't wait for: wait up to 2 minutes.
+ExecStartPre=/bin/sh -c 'for i in $(seq 60); do [ -x "@REPO@/.venv/bin/python" ] && exit 0; sleep 2; done; exit 1'
 ExecStart=@REPO@/.venv/bin/python -I @REPO@/bin/claude-tg-service
 Restart=on-failure
+TimeoutStartSec=180
 RestartSec=15
 # Exit 2 = not configured yet (no token, not paired): restarting won't help.
 RestartPreventExitStatus=2
