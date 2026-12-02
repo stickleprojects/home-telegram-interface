@@ -180,3 +180,36 @@ def test_stale_stop_requests_are_withdrawn_after_a_restart(st, tmp_path):
     assert len(st.store.unread("my-app")) == 2
     Router(st.cfg, st.bot, st.store, st.auth, st.login, st.registry, tmp_path / "inbox", now=st.clock)
     assert [m["text"] for m in st.store.unread("my-app")] == ["keep this"]
+
+
+def test_stop_warns_when_the_session_isnt_listening(st):
+    st.sign_in()
+    st.send("/stop my-app")
+    t = st.bot.texts()[-1]
+    assert "isn't listening right now" in t and "keeps running" in t
+
+
+def test_no_warning_while_a_wait_is_open(st):
+    st.sign_in()
+    done = threading.Event()
+    threading.Thread(target=lambda: (run("wait", "--timeout", "5"), done.set())).start()
+    assert wait_for(lambda: st.router.is_listening("my-app"))
+    st.send("/stop my-app")
+    assert "isn't listening" not in st.bot.texts()[-1]
+    assert done.wait(5)
+
+
+def test_listening_covers_the_gap_between_waits(st):
+    st.router.wait_started("my-app")
+    st.router.wait_ended("my-app")
+    assert st.router.is_listening("my-app")
+    st.clock.t += 16
+    assert not st.router.is_listening("my-app")
+
+
+def test_message_to_a_running_session_that_isnt_listening_warns(st):
+    st.sign_in()
+    st.send("/to my-app hello")
+    assert "isn't listening right now" in st.bot.texts()[-1]
+    st.send("/who")
+    assert "my-app: running, not listening" in st.bot.texts()[-1]

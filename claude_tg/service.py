@@ -173,7 +173,13 @@ class Service:
                 reply({"ok": True, "session": name, "caption_truncated": truncated})
             elif op in ("check", "wait"):
                 timeout = 0.0 if op == "check" else min(float(req.get("timeout", 600)), WAIT_MAX)
-                msgs = self._wait_for(name, timeout)
+                if op == "wait":
+                    self.router.wait_started(name)
+                try:
+                    msgs = self._wait_for(name, timeout)
+                finally:
+                    if op == "wait":
+                        self.router.wait_ended(name)
                 reply({"ok": True, "session": name, "messages": msgs})
                 if msgs:
                     self._ack(name, rfile, peer.key)

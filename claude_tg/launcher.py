@@ -37,10 +37,12 @@ FIRST_PROMPT = (
     "cloud changes or cost limits, and it never stands in for a permission prompt."
 )
 
-# Runs in the new window: read the prompt file once, delete it, start Claude; when Claude exits
-# the window stays open as a shell in the folder.
+# Runs in the new window: read the prompt file once, delete it, start Claude. If /stop closed it
+# (SIGTERM: exit 143, or SIGKILL: 137) the window closes too; if Claude exits any other way the window
+# stays open as a shell in the folder.
 INNER = ('p=$(cat -- "$1"); rm -f -- "$1"; '
          'CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude --name "$0" --permission-mode "$2" "$p"; '
+         'rc=$?; [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ] && exit 0; '
          'exec bash -i')
 
 

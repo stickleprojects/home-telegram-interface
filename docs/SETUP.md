@@ -122,7 +122,9 @@ my-app = "~/code/my-app"
   can't answer another session's.
 - After it confirms, the service ends that session's Claude process (a clean stop; forced only if it
   is still there after 20 seconds) and tells you "🛑 closed". This works for any running session,
-  VS Code ones included: there the Claude panel shows the session has ended. A window opened by
-  `/launch` stays open as a shell.
-- The session must be listening (`tg wait`) or check its inbox to see the request. If it doesn't
+  VS Code ones included: there the Claude panel shows the session has ended.
+- The session must be listening (`tg wait`) or check its inbox to see the request. If it isn't
+  listening, the bot says so straight away (and `/who` shows "running, not listening"). If it doesn't
   answer within 10 minutes, the bot tells you and it keeps running.
+- A window opened by `/launch` closes once `/stop` has closed its session. If Claude exits any other
+  way, the window stays open as a shell in the folder.
