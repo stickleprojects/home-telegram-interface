@@ -208,3 +208,22 @@ def test_replies_to_a_named_session_after_it_ends_stay_allowed(svc, h):
     h.sign_in()
     h.send("see you", reply_to=sent)
     assert ("steve", "see you") in [(s, m["text"]) for s in ["steve"] for m in h.store.unread(s)]
+
+
+def test_reading_a_message_starts_typing_and_sending_stops_it(svc, h):
+    s, peer = svc
+    peer["key"] = "claude:4242:1"
+    h.live.add("claude:4242:1")
+    h.sign_in()
+    h.send("/to my-app do the thing")
+    assert run("check")[0] == 0
+    time.sleep(0.2)
+    assert s.typing.watching() == ["my-app"]
+    assert run("send", "done")[0] == 0
+    assert s.typing.watching() == []
+
+
+def test_nothing_read_means_no_typing(svc, h):
+    s, _ = svc
+    assert run("check")[0] == 3
+    assert s.typing.watching() == []

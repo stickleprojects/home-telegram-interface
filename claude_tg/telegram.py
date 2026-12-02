@@ -59,7 +59,8 @@ class Bot:
         req = urllib.request.Request(
             f"{API}/bot{self._token}/{method}", data=body, headers={"Content-Type": content_type}
         )
-        pauses = list(self.RETRY_PAUSES) if method != "getUpdates" else []  # the poll loop retries itself
+        # The poll loop retries itself, and a missed "typing" doesn't matter.
+        pauses = [] if method in ("getUpdates", "sendChatAction") else list(self.RETRY_PAUSES)
         while True:
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -127,6 +128,9 @@ class Bot:
         )
         parts.append(f"--{b}--\r\n".encode())
         return self._post("sendPhoto", b"".join(parts), f"multipart/form-data; boundary={b}", 120)
+
+    def send_typing(self, chat_id: int) -> None:
+        self.call("sendChatAction", _timeout=10, chat_id=chat_id, action="typing")
 
     def set_commands(self, commands: list[tuple[str, str]]) -> None:
         self.call("setMyCommands", commands=[{"command": c, "description": d[:256]} for c, d in commands])

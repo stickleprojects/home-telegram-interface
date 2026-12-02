@@ -85,7 +85,9 @@ Logs: `journalctl --user -u claude-tg -f` (no message text, no secrets).
   running.
 - `/who` lists sessions: running, not running, or launchable. `/login`, `/logout`, `/help`.
 - Any command the bot doesn't know gets the full list of commands. They're also in Telegram's "/" menu.
-- 👌 on your message = queued for the session; 👀 = the session has read it.
+- 👌 on your message = queued for the session; 👀 = the session has read it; **typing…** at the top of
+  the chat = it's working on it (while its Claude is busy; stops when it answers, goes idle, or after 30
+  minutes).
 
 Your messages are passed on as words. Nothing here approves PRs, merges, cloud changes or cost limits.
 
