@@ -2,6 +2,7 @@
 
 - One thread long-polls Telegram (50 s requests, so it is idle almost all the time).
 - A Unix socket (mode 600, in $XDG_RUNTIME_DIR) serves sessions: send, photo, check, wait, whoami.
+- A third thread shows "typing…" while a session works on a message it has read (asleep otherwise).
 
 Protocol: one JSON object per line. The client sends a request and gets a response. When a response
 carries messages, the client then sends {"ack": [ids]} once it has printed them, and only then are
@@ -29,6 +30,7 @@ from .launcher import Launcher
 from .router import COMMANDS, READ, Router
 from .store import Store
 from .telegram import CAPTION_LIMIT, Bot, TelegramError, split_text
+from .typing_indicator import TypingIndicator
 
 log = logging.getLogger("claude_tg.service")
 
@@ -78,7 +80,8 @@ class RedactFilter(logging.Filter):
 class Service:
     def __init__(self, cfg: C.Config, bot: Bot, store: Store, router: Router, registry: Registry,
                  resolve: Callable[[socket.socket], Peer] = resolve_peer, now: Callable[[], float] = time.time,
-                 close: Callable[[str], bool] = close_claude, close_delay: float = 3.0):
+                 close: Callable[[str], bool] = close_claude, close_delay: float = 3.0,
+                 typing: TypingIndicator | None = None):
         self.cfg = cfg
         self.bot = bot
         self.store = store
@@ -89,15 +92,18 @@ class Service:
         self.close = close
         self.close_delay = close_delay
         self.stopping = threading.Event()
+        self.typing = typing or TypingIndicator(lambda: bot.send_typing(cfg.telegram_owner_id))
 
     # -- outbound (sessions → owner) ---------------------------------------
     def send_text(self, session: str, text: str) -> None:
+        self.typing.stop(session)
         for chunk in split_text(f"[{session}] {text}"):
             m = self.bot.send_message(self.cfg.telegram_owner_id, chunk)
             self.store.record_sent(m["message_id"], session, self.now())
         log.info("sent a message from %s (%d chars)", session, len(text))
 
     def send_photo(self, session: str, path: Path, caption: str) -> bool:
+        self.typing.stop(session)
         cap = f"[{session}] {caption}".strip()
         truncated = len(cap) > CAPTION_LIMIT
         m = self.bot.send_photo(self.cfg.telegram_owner_id, path, cap[:CAPTION_LIMIT])
@@ -170,7 +176,7 @@ class Service:
                 msgs = self._wait_for(name, timeout)
                 reply({"ok": True, "session": name, "messages": msgs})
                 if msgs:
-                    self._ack(name, rfile)
+                    self._ack(name, rfile, peer.key)
             elif op in ("shutdown_ready", "shutdown_refuse"):
                 if not peer.key.startswith("claude:"):
                     reply({"ok": False, "error": "no Claude session found above this command"})
@@ -229,14 +235,17 @@ class Service:
                     return msgs
                 self.store.changed.wait(min(left, 30))
 
-    def _ack(self, name: str, rfile) -> None:
+    def _ack(self, name: str, rfile, key: str = "") -> None:
         try:
             line = rfile.readline(100_000)
             ids = json.loads(line or b"{}").get("ack", [])
         except (OSError, ValueError):
             return
-        for tg_id in self.store.mark_delivered(name, [int(i) for i in ids if str(i).isdigit()]):
+        read = self.store.mark_delivered(name, [int(i) for i in ids if str(i).isdigit()])
+        for tg_id in read:
             self.router.react(tg_id, READ)
+        if read:  # it read something the owner sent: show "typing…" while it works on it
+            self.typing.watch(key, name)
 
     # -- polling Telegram -----------------------------------------------------
     def poll_forever(self) -> None:
@@ -344,6 +353,7 @@ def main() -> int:
     service, router = build(cfg, token, state)
     server = SocketServer(C.socket_path(), service)
     threading.Thread(target=server.serve_forever, daemon=True, name="socket").start()
+    threading.Thread(target=service.typing.run, args=(service.stopping,), daemon=True, name="typing").start()
 
     marker = state / "running"
     if marker.exists():
@@ -370,6 +380,7 @@ def main() -> int:
         clean = True
     finally:
         service.stopping.set()
+        service.typing._wake.set()
         with service.store.changed:
             service.store.changed.notify_all()
         server.server_close()

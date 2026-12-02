@@ -77,7 +77,7 @@ flowchart LR
 | `/login` · `/logout` | Sign in with GitHub (every 7 days) · sign out |
 | `/help` | Show the commands (an unknown command shows them too) |
 
-👌 on your message means it's queued, and 👀 means the session has read it.
+👌 on your message means it's queued, 👀 means the session has read it, and **typing…** at the top of the chat means it's working on it. That shows while the session's Claude is busy, and stops when it answers, goes idle, or after 30 minutes.
 
 ## 🤖 In a Claude session
 
