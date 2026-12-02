@@ -54,6 +54,7 @@ STOP_REQUEST = (
     "`tg shutdown-refuse \"<reason>\"` instead."
 )
 STOP_TIMEOUT_SECONDS = 600
+STOP_PREFIX = "[claude-tg] "  # every stop request starts with this; nothing else in an inbox does
 
 QUEUED, READ = "👌", "👀"
 MAX_BUTTONS = 8
@@ -82,7 +83,13 @@ class Router:
         self.launcher = launcher
         self.schedule = schedule
         self.stop_requests: dict[str, float] = {}  # session -> when /stop was sent
+        self._stop_msgs: dict[str, int] = {}  # session -> inbox id of the request
         self._stop_lock = threading.Lock()
+        # A /stop still unread from before a restart has no open request behind it any more: take it
+        # back, or a session started later would read it and close itself.
+        n = store.withdraw_matching(STOP_PREFIX)
+        if n:
+            log.info("withdrew %d stale stop request(s)", n)
 
     # -- helpers -----------------------------------------------------------
     @property
@@ -321,7 +328,8 @@ class Router:
                 self.say(f"Already waiting for {session} to confirm.")
                 return
             self.stop_requests[session] = self.now()
-        self.store.add_inbox(session, STOP_REQUEST.format(owner=self.cfg.owner), None, self.now())
+        self._stop_msgs[session] = self.store.add_inbox(session, STOP_REQUEST.format(owner=self.cfg.owner),
+                                                        None, self.now())
         note = "" if session in self.registry.live_names() else (
             " It hasn't used tg yet, so it will only see this when it next checks.")
         self.say(f"Asked {session} to get to a safe point and confirm. I'll tell you when it's closed.{note}")
@@ -334,11 +342,15 @@ class Router:
             if self.stop_requests.get(session) != asked_at:
                 return  # answered already
             del self.stop_requests[session]
+            msg = self._stop_msgs.pop(session, None)
+        if msg:
+            self.store.withdraw(session, msg)  # unread: it mustn't close a session started later
         self.say(f"{session} hasn't confirmed after {STOP_TIMEOUT_SECONDS // 60} minutes, so it's still running.")
 
     def take_stop_request(self, session: str) -> bool:
         """Called when a session answers. True only if the owner asked it to stop and that's still open."""
         with self._stop_lock:
+            self._stop_msgs.pop(session, None)
             return self.stop_requests.pop(session, None) is not None
 
     def _session_buttons(self, launch: bool = True, stop: bool = True) -> list[list[dict]]:

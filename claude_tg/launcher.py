@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import Config
-from .identity import repo_name
+from .identity import is_claude_session, repo_name
 
 log = logging.getLogger("claude_tg.launcher")
 
@@ -45,13 +45,14 @@ INNER = ('p=$(cat -- "$1"); rm -f -- "$1"; '
 
 
 def running_claude_repos() -> set[str]:
-    """Repo names of every Claude Code process running now, from their working folders."""
+    """Repo names of every Claude Code session running now, from their working folders. Helper
+    processes that are also called `claude` (e.g. an editor's Chrome MCP server) don't count."""
     out = set()
     for d in Path("/proc").iterdir():
         if not d.name.isdigit():
             continue
         try:
-            if (d / "comm").read_text().strip() != "claude":
+            if (d / "comm").read_text().strip() != "claude" or not is_claude_session(int(d.name)):
                 continue
             name = repo_name(os.readlink(d / "cwd"))
         except OSError:
