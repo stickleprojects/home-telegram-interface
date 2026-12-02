@@ -25,6 +25,7 @@ Sessions send you updates and screenshots. You reply from your phone, and each r
 | 📨 **Updates from any session** | `tg send "build done"` or `tg photo shot.png`. Each message is labelled with the session's name automatically. |
 | ↩️ **Replies reach the right session** | Reply to a session's message, use `/to my …`, or send a plain message to the session you used last. |
 | ⏳ **Wait or check, without blocking** | Each session has its own inbox. Any number of sessions can `tg wait` at once. |
+| 👀 **See what's happening** | Reactions show when your message is queued and read, and Telegram shows **typing…** while the session works on it. |
 | 🚀 **Start and stop sessions** | `/launch my` opens a stopped session in a terminal window. `/stop my` asks the session to get to a safe point, and closes it only once it confirms. |
 | 🔐 **Only you, signed in** | It accepts your Telegram account only, and only after a GitHub sign-in in the last 7 days. |
 | 🪶 **Light and free** | One idle long-poll, about 20 MB of memory, standard library only. It needs no server, public address or paid service. |
@@ -77,7 +78,18 @@ flowchart LR
 | `/login` · `/logout` | Sign in with GitHub (every 7 days) · sign out |
 | `/help` | Show the commands (an unknown command shows them too) |
 
-👌 on your message means it's queued, 👀 means the session has read it, and **typing…** at the top of the chat means it's working on it. That shows while the session's Claude is busy, and stops when it answers, goes idle, or after 30 minutes.
+### What you'll see
+
+After you send a message, the bot shows how far it has got:
+
+| You see | On | Means | Set by |
+|---|---|---|---|
+| 👌 | your message | queued: it's in the session's inbox | the service, when it routes your message |
+| 👀 | your message | read: the session has picked it up (`tg check` / `tg wait`) | the service, when the session collects it |
+| **typing…** | the top of the chat | working: that session's Claude is busy on it | the service, from Claude Code's busy/idle status |
+| `[my-app] …` | a new message | the session's answer | the session, with `tg send` |
+
+"typing…" stops when the session answers, after it has been idle for 20 seconds, or after 30 minutes at most. It costs nothing: no Claude usage, and while a session works it reads one small file and sends one tiny request to Telegram every 4 seconds. Claude sessions never set reactions themselves; they only send text and photos.
 
 ## 🤖 In a Claude session
 
