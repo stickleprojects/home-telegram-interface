@@ -42,6 +42,8 @@ def test_set_secret_keeps_600_and_replaces(tmp_path):
                            io.BytesIO(b'{"ok":false,"description":"Unauthorized"}')),
 ])
 def test_telegram_errors_never_include_the_token(monkeypatch, exc):
+    monkeypatch.setattr(Bot, "RETRY_PAUSES", ())
+
     def boom(*a, **k):
         raise exc
 
@@ -162,3 +164,50 @@ def test_github_app_asks_for_username_when_owner_not_set(cfgdir, monkeypatch):
     monkeypatch.setattr(setup_cli, "user_id", lambda name: 583231 if name == "octocat" else None)
     assert setup_cli.github_app(open_browser=False) == 0
     assert C.load_config(cfgdir).github_owner_id == 583231
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_send_retries_after_a_connection_failure(monkeypatch):
+    calls = []
+
+    def flaky(req, timeout):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.URLError(ConnectionRefusedError())
+        return _Resp(b'{"ok": true, "result": {"message_id": 7}}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", flaky)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    assert Bot(TOKEN).send_message(1, "hi") == {"message_id": 7}
+    assert len(calls) == 3
+
+
+def test_send_gives_up_after_retries_and_never_retries_a_timeout(monkeypatch):
+    calls = []
+
+    def down(req, timeout):
+        calls.append(1)
+        raise urllib.error.URLError(OSError("network unreachable"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", down)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with pytest.raises(TelegramError):
+        Bot(TOKEN).send_message(1, "hi")
+    assert len(calls) == 4  # first try + 3 retries
+    calls.clear()
+
+    def slow(req, timeout):
+        calls.append(1)
+        raise urllib.error.URLError(TimeoutError())
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    with pytest.raises(TelegramError):
+        Bot(TOKEN).send_message(1, "hi")
+    assert len(calls) == 1  # it may have been delivered: don't send twice

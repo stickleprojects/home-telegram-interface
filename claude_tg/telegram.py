@@ -7,11 +7,15 @@ method name and Telegram's own description.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+
+log = logging.getLogger("claude_tg.telegram")
 
 API = "https://api.telegram.org"
 TEXT_LIMIT = 4096
@@ -47,22 +51,35 @@ class Bot:
         self._token = token
 
     # -- transport ---------------------------------------------------------
+    # A connection that fails before the request is sent (DNS, refused, network down) is retried
+    # after these pauses. A timeout is not: the message may have arrived, and a retry would send it twice.
+    RETRY_PAUSES = (1.0, 3.0, 8.0)
+
     def _post(self, method: str, body: bytes, content_type: str, timeout: float) -> object:
         req = urllib.request.Request(
             f"{API}/bot{self._token}/{method}", data=body, headers={"Content-Type": content_type}
         )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = json.load(r)
-        except urllib.error.HTTPError as e:
-            desc = ""
+        pauses = list(self.RETRY_PAUSES) if method != "getUpdates" else []  # the poll loop retries itself
+        while True:
             try:
-                desc = json.load(e).get("description", "")
-            except Exception:  # noqa: BLE001
-                pass
-            raise TelegramError(f"{method}: HTTP {e.code} {desc}".strip(), e.code) from None
-        except Exception as e:  # noqa: BLE001
-            raise TelegramError(f"{method}: {type(e).__name__}") from None
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    data = json.load(r)
+                break
+            except urllib.error.HTTPError as e:
+                desc = ""
+                try:
+                    desc = json.load(e).get("description", "")
+                except Exception:  # noqa: BLE001
+                    pass
+                raise TelegramError(f"{method}: HTTP {e.code} {desc}".strip(), e.code) from None
+            except urllib.error.URLError as e:
+                if pauses and not isinstance(e.reason, TimeoutError):
+                    log.info("%s: connection failed (%s); retrying", method, type(e.reason).__name__)
+                    time.sleep(pauses.pop(0))
+                    continue
+                raise TelegramError(f"{method}: URLError ({type(e.reason).__name__})") from None
+            except Exception as e:  # noqa: BLE001
+                raise TelegramError(f"{method}: {type(e).__name__}") from None
         if not data.get("ok"):
             raise TelegramError(f"{method}: {data.get('description', 'not ok')}", data.get("error_code"))
         return data.get("result")
