@@ -162,3 +162,21 @@ def test_close_claude_terminates_a_real_process(monkeypatch):
     assert close_claude(key) is True
     assert p.wait(timeout=5) == -15
     assert st_time(key) is False
+
+
+def test_timed_out_stop_is_withdrawn_from_the_inbox(st):
+    st.sign_in()
+    st.send("/stop my-app")
+    (_, fn), = st.timers
+    fn()
+    assert st.store.unread("my-app") == []  # a session started later won't close itself
+
+
+def test_stale_stop_requests_are_withdrawn_after_a_restart(st, tmp_path):
+    from claude_tg.router import Router
+    st.sign_in()
+    st.send("/to my-app keep this")
+    st.send("/stop my-app")
+    assert len(st.store.unread("my-app")) == 2
+    Router(st.cfg, st.bot, st.store, st.auth, st.login, st.registry, tmp_path / "inbox", now=st.clock)
+    assert [m["text"] for m in st.store.unread("my-app")] == ["keep this"]

@@ -54,6 +54,7 @@ STOP_REQUEST = (
     "`tg shutdown-refuse \"<reason>\"` instead."
 )
 STOP_TIMEOUT_SECONDS = 600
+STOP_PREFIX = "[claude-tg] "  # every stop request starts with this; nothing else in an inbox does
 
 QUEUED, READ = "👌", "👀"
 MAX_BUTTONS = 8
@@ -82,7 +83,13 @@ class Router:
         self.launcher = launcher
         self.schedule = schedule
         self.stop_requests: dict[str, float] = {}  # session -> when /stop was sent
+        self._stop_msgs: dict[str, int] = {}  # session -> inbox id of the request
         self._stop_lock = threading.Lock()
+        # A /stop still unread from before a restart has no open request behind it any more: take it
+        # back, or a session started later would read it and close itself.
+        n = store.withdraw_matching(STOP_PREFIX)
+        if n:
+            log.info("withdrew %d stale stop request(s)", n)
 
     # -- helpers -----------------------------------------------------------
     @property
@@ -270,7 +277,7 @@ class Router:
             return
         target, _, body = rest.partition(" ")
         if not target:
-            self.say("Use: /launch <session> [first message]. Can be launched: " + ", ".join(self._launchable()))
+            self._pick("launch")
             return
         names = self._launchable()
         exact = [n for n in names if n.lower() == target.lower()]
@@ -307,8 +314,7 @@ class Router:
     # -- stopping ---------------------------------------------------------------
     def _stop_cmd(self, target: str) -> None:
         if not target:
-            self.say("Use: /stop <session>. Running: " + (", ".join(sorted(self.running() & set(self.candidates())))
-                                                          or "none"))
+            self._pick("stop")
             return
         session, err = self.resolve(target.split()[0])
         if not session:
@@ -322,7 +328,8 @@ class Router:
                 self.say(f"Already waiting for {session} to confirm.")
                 return
             self.stop_requests[session] = self.now()
-        self.store.add_inbox(session, STOP_REQUEST.format(owner=self.cfg.owner), None, self.now())
+        self._stop_msgs[session] = self.store.add_inbox(session, STOP_REQUEST.format(owner=self.cfg.owner),
+                                                        None, self.now())
         note = "" if session in self.registry.live_names() else (
             " It hasn't used tg yet, so it will only see this when it next checks.")
         self.say(f"Asked {session} to get to a safe point and confirm. I'll tell you when it's closed.{note}")
@@ -335,23 +342,50 @@ class Router:
             if self.stop_requests.get(session) != asked_at:
                 return  # answered already
             del self.stop_requests[session]
+            msg = self._stop_msgs.pop(session, None)
+        if msg:
+            self.store.withdraw(session, msg)  # unread: it mustn't close a session started later
         self.say(f"{session} hasn't confirmed after {STOP_TIMEOUT_SECONDS // 60} minutes, so it's still running.")
 
     def take_stop_request(self, session: str) -> bool:
         """Called when a session answers. True only if the owner asked it to stop and that's still open."""
         with self._stop_lock:
+            self._stop_msgs.pop(session, None)
             return self.stop_requests.pop(session, None) is not None
+
+    def _session_buttons(self, launch: bool = True, stop: bool = True) -> list[list[dict]]:
+        """One button per session: launch the stopped ones that can be launched, stop the running
+        ones. (Tapping "/launch" inside message text would send it with no session name.)"""
+        live = self.running()
+        rows = []
+        for n in self.candidates():
+            if launch and n not in live and n in self._launchable():
+                rows.append([{"text": f"▶ Launch {n}", "callback_data": f"wl:{n}"[:64]}])
+            elif stop and n in live and n not in self.stop_requests:
+                rows.append([{"text": f"■ Stop {n}", "callback_data": f"ws:{n}"[:64]}])
+        return rows[:MAX_BUTTONS * 2]
+
+    def _pick(self, what: str) -> None:
+        """/launch or /stop with no session: offer buttons."""
+        rows = self._session_buttons(launch=what == "launch", stop=what == "stop")
+        if not rows:
+            self.say("Nothing to launch: every launchable session is running." if what == "launch"
+                     else "No sessions are running.")
+            return
+        self.say(f"Which session should I {what}?", reply_markup={"inline_keyboard": rows})
 
     def _who(self) -> None:
         live = self.running()
         lines = []
         for n in self.candidates():
             state = "running" if n in live else (
-                "not running, /launch-able" if n in self._launchable() else "not running")
+                "not running, can be launched" if n in self._launchable() else "not running")
             unread = self.store.unread_count(n)
-            stopping = ", waiting to confirm /stop" if n in self.stop_requests else ""
+            stopping = ", waiting for it to confirm stopping" if n in self.stop_requests else ""
             lines.append(f"• {n}: {state}" + (f", {unread} unread" if unread else "") + stopping)
-        self.say("Sessions:\n" + ("\n".join(lines) if lines else "none"))
+        rows = self._session_buttons()
+        self.say("Sessions:\n" + ("\n".join(lines) if lines else "none"),
+                 reply_markup={"inline_keyboard": rows} if rows else None)
 
     def _ask_which(self, content: str, message_id: int | None) -> None:
         running = self.running()
@@ -374,6 +408,21 @@ class Router:
         data = cq.get("data") or ""
         if data.startswith("l:") or data == "q:":
             self._launch_button(cq, data, msg)
+            return
+        if data.startswith(("wl:", "ws:")):
+            name = data[3:]
+            if name not in self.candidates():
+                self._answer(cq, "That session isn't allowed.")
+                return
+            if data.startswith("wl:"):
+                if not self.launcher or name not in self._launchable():
+                    self._answer(cq, "That session can't be launched.")
+                    return
+                self._answer(cq, f"Launching {name}")
+                self._do_launch(name)
+            else:
+                self._answer(cq, f"Asking {name} to stop")
+                self._stop_cmd(name)
             return
         parts = data.split(":", 2)
         if len(parts) != 3 or parts[0] != "r" or not parts[1].isdigit():

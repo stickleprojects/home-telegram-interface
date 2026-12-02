@@ -165,10 +165,60 @@ def test_who_shows_running_and_launchable(lh):
     lh.f.running.add("otherproj")
     lh.send("/who")
     t = lh.bot.texts()[-1]
-    assert "otherproj: running" in t and "my-app: not running, /launch-able" in t
+    assert "otherproj: running" in t and "my-app: not running, can be launched" in t
 
 
 def test_inner_script_takes_everything_as_arguments():
     # Only fixed text in the shell script; the name, prompt file and mode come in as $0..$2.
     assert "$0" in INNER and "$1" in INNER and "$2" in INNER
     assert "{" not in FIRST_PROMPT.replace("{when}", "").replace("{owner}", "")
+
+
+def _press(h, data, mid=1):
+    h.router.handle_update({"callback_query": {"id": "c", "from": {"id": h.cfg.telegram_owner_id}, "data": data,
+                            "message": {"message_id": mid, "chat": {"id": h.cfg.telegram_owner_id,
+                                                                    "type": "private"}}}})
+
+
+def test_who_has_buttons_not_bare_commands(lh):
+    lh.sign_in()
+    lh.f.running.add("otherproj")
+    lh.send("/who")
+    m = lh.bot.sent[-1]
+    assert "/launch" not in m["text"] and "can be launched" in m["text"]
+    labels = {r[0]["text"]: r[0]["callback_data"] for r in m["reply_markup"]["inline_keyboard"]}
+    assert labels == {"▶ Launch my-app": "wl:my-app", "■ Stop otherproj": "ws:otherproj"}
+    _press(lh, "wl:my-app")
+    assert [o["name"] for o in lh.f.opened] == ["my-app"]
+    _press(lh, "ws:otherproj")
+    assert "otherproj" in lh.router.stop_requests
+
+
+def test_launch_and_stop_with_no_name_offer_buttons(lh):
+    lh.sign_in()
+    lh.f.running.add("otherproj")
+    lh.send("/launch")
+    rows = lh.bot.sent[-1]["reply_markup"]["inline_keyboard"]
+    assert [r[0]["callback_data"] for r in rows] == ["wl:my-app"]
+    lh.send("/stop")
+    rows = lh.bot.sent[-1]["reply_markup"]["inline_keyboard"]
+    assert [r[0]["callback_data"] for r in rows] == ["ws:otherproj"]
+    assert lh.f.opened == [] and lh.router.stop_requests == {}  # nothing happens until a button is pressed
+
+
+def test_nothing_to_launch_or_stop(lh):
+    lh.sign_in()
+    lh.f.running.add("my-app")
+    lh.send("/launch")
+    assert "every launchable session is running" in lh.bot.texts()[-1]
+    lh.f.running.clear()
+    lh.send("/stop")
+    assert "No sessions are running" in lh.bot.texts()[-1]
+
+
+def test_who_buttons_are_gated_and_checked(lh):
+    _press(lh, "wl:my-app")  # signed out
+    lh.sign_in()
+    _press(lh, "wl:notallowed")
+    _press(lh, "ws:evil")
+    assert lh.f.opened == [] and lh.router.stop_requests == {}

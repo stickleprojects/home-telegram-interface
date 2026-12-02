@@ -84,6 +84,16 @@ class Store:
                         out.append(rows[0][0])
         return out
 
+    def withdraw(self, session: str, inbox_id: int) -> None:
+        """Take back a message the session hasn't read yet."""
+        self._q("UPDATE inbox SET delivered=1 WHERE id=? AND session=? AND delivered=0", (inbox_id, session))
+
+    def withdraw_matching(self, prefix: str) -> int:
+        """Take back every unread message starting with prefix; return how many."""
+        with self._lock:
+            return self._db.execute("UPDATE inbox SET delivered=1 WHERE delivered=0 AND substr(text,1,?)=?",
+                                    (len(prefix), prefix)).rowcount
+
     # -- pending (a plain message waiting for the owner to pick a session) --
     def add_pending(self, text: str, tg_message_id: int | None, at: float) -> int:
         with self._lock:

@@ -142,6 +142,23 @@ def chosen_session_name(key: str) -> str | None:
     return clean_name(d["name"])
 
 
+HELPER_FLAGS = ("--claude-in-chrome-mcp", "mcp")
+
+
+def is_claude_session(pid: int) -> bool:
+    """Is this `claude` process a real session, not a helper the editor started (e.g. the Chrome MCP
+    server, also called `claude`)? Claude Code registers every session in ~/.claude/sessions/<pid>.json;
+    if that folder doesn't exist (older or changed Claude Code), fall back to ruling out known helpers."""
+    d = sessions_dir()
+    if d.is_dir():
+        return (d / f"{pid}.json").exists()
+    try:
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1:]
+    except OSError:
+        return False
+    return not any(a.decode(errors="replace") in HELPER_FLAGS for a in args)
+
+
 def resolve_peer(conn: socket.socket) -> Peer:
     pid, uid = peer_credentials(conn)
     try:

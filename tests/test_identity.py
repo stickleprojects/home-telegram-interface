@@ -92,3 +92,28 @@ def test_registry_uses_the_wanted_name():
     assert r.name_for("my-app", "a", "steve") == "steve"
     assert r.name_for("other", "b", "steve") == "steve#2"
     assert r.name_for("my-app", "a", None) == "my-app"  # renamed back
+
+
+def test_only_registered_claude_processes_are_sessions(tmp_path, monkeypatch):
+    from claude_tg.identity import is_claude_session
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / f"{os.getpid()}.json").write_text("{}")
+    assert is_claude_session(os.getpid())
+    assert not is_claude_session(os.getppid())  # e.g. the editor's Chrome MCP helper: no session file
+
+
+def test_without_a_sessions_folder_known_helpers_are_ruled_out(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from claude_tg.identity import is_claude_session
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))  # no sessions/ inside
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)", "--claude-in-chrome-mcp"])
+    plain = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    try:
+        assert not is_claude_session(helper.pid)
+        assert is_claude_session(plain.pid)
+    finally:
+        helper.kill()
+        plain.kill()
