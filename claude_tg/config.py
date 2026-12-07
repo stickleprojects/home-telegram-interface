@@ -5,6 +5,7 @@ live in secrets.env, which must be chmod 600: the service refuses to start other
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -45,6 +46,9 @@ github_client_id = ""
 # Sessions (git repo names, as in the origin remote) that may use the bot.
 allowed_sessions = []
 
+# Folders /allow searches (two levels deep) for a repo to add from Telegram.
+repo_roots = []
+
 # How long a GitHub sign-in lasts.
 signin_days = 7
 
@@ -74,6 +78,7 @@ class Config:
     github_owner_id: int = 0
     github_client_id: str = ""
     allowed_sessions: list[str] = field(default_factory=list)
+    repo_roots: list[str] = field(default_factory=list)
     signin_days: int = 7
     # Sessions /launch may start: name -> folder. Only these, and only if also allowed.
     launch: dict[str, str] = field(default_factory=dict)
@@ -146,6 +151,66 @@ def set_value(directory: Path, key: str, toml_value: str) -> None:
     else:
         text = line + "\n" + text
     path.write_text(text)
+
+
+def _rewrite(directory: Path, change) -> None:
+    """Apply change(text) -> text to config.toml. The result must still parse, with the same
+    settings apart from the ones changed, or nothing is written. Written atomically, mode kept."""
+    path = directory / "config.toml"
+    old = path.read_text()
+    text = change(old)
+    tomllib.loads(text)  # raises before anything is written
+    tmp = path.with_suffix(".toml.tmp")
+    tmp.write_text(text)
+    os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
+    os.replace(tmp, path)
+
+
+def save_allowed(directory: Path, allowed: list[str]) -> None:
+    """Rewrite the top-level allowed_sessions list (on one line, even if it was split over several)."""
+    line = f"allowed_sessions = {json.dumps(allowed)}"
+
+    def change(text: str) -> str:
+        pattern = r"(?ms)^allowed_sessions[ \t]*=[ \t]*\[.*?\][ \t]*$"
+        if re.search(pattern, text):
+            return re.sub(pattern, lambda _m: line, text, count=1)
+        return line + "\n" + text
+    _rewrite(directory, change)
+
+
+def _launch_table(text: str) -> tuple[int, int] | None:
+    """Start and end of the [launch] table's body, or None."""
+    m = re.search(r"(?m)^\[launch\][ \t]*(?:#.*)?\n?", text)
+    if not m:
+        return None
+    nxt = re.search(r"(?m)^\[", text[m.end():])
+    return m.end(), m.end() + nxt.start() if nxt else len(text)
+
+
+def _without_launch(text: str, name: str) -> str:
+    span = _launch_table(text)
+    if not span:
+        return text
+    a, b = span
+    entry = rf'(?m)^[ \t]*(?:"{re.escape(name)}"|\'{re.escape(name)}\'|{re.escape(name)})[ \t]*=.*\n?'
+    return text[:a] + re.sub(entry, "", text[a:b]) + text[b:]
+
+
+def set_launch(directory: Path, name: str, folder: str) -> None:
+    """Add or replace `"name" = "folder"` in the [launch] table (the table is created if missing)."""
+    line = f"{json.dumps(name)} = {json.dumps(folder)}\n"
+
+    def change(text: str) -> str:
+        text = _without_launch(text, name)
+        span = _launch_table(text)
+        if span:
+            return text[:span[0]] + line + text[span[0]:]
+        return text.rstrip("\n") + "\n\n[launch]\n" + line
+    _rewrite(directory, change)
+
+
+def remove_launch(directory: Path, name: str) -> None:
+    _rewrite(directory, lambda text: _without_launch(text, name))
 
 
 def set_owner_id(directory: Path, owner_id: int) -> None:

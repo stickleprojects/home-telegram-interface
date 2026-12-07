@@ -75,6 +75,7 @@ flowchart LR
 | `/launch <session> [text]` | Start a session that isn't running, in a terminal window on the laptop |
 | `/stop <session>` | Ask a session to reach a safe point; it's closed once it confirms |
 | `/who` | List sessions: running, not running, or launchable |
+| `/allow <repo>` · `/disallow <session>` | Let a repo on the laptop use the bot, or take one off; you confirm with a button first |
 | `/login` · `/logout` | Sign in with GitHub (every 7 days) · sign out |
 | `/help` | Show the commands (an unknown command shows them too) |
 
@@ -112,6 +113,7 @@ tg shutdown-ready | tg shutdown-refuse "why"  # answer a /stop
 | **Proof it's you** | `/login` starts a GitHub device-flow sign-in with no scopes, and the service checks the account's **numeric id**. It links the sign-in to your Telegram id for 7 days, then asks you to sign in again. The GitHub token is used once, for that check, and then dropped. |
 | **Signed out** | Nothing is passed on, and the bot replies "send /login". Updates *to* you keep working. |
 | **Which sessions** | The allow-list in `config.toml`, matched on the repo of the folder the kernel reports for the caller, never on a name the session was given. |
+| **Allowing from Telegram** | `/allow` only finds git repos already on disk under `repo_roots`; no path ever comes from Telegram. Nothing changes until you press **Allow**, and the sign-in gate applies as for everything else. |
 | **Starting and stopping sessions** | Only folders listed in config. The service refuses to start a session that's already running. A session is closed only after it confirms, and only that session is closed. |
 | **Secrets** | Kept in `~/.config/claude-tg/` (chmod 600) and never in this repo, a log or a chat. Commits are scanned by gitleaks before they're made and again in CI. |
 
@@ -143,18 +145,19 @@ journalctl --user -u claude-tg -f   # service logs (no message text, no secrets)
 ```
 claude_tg/
   service.py    the service: Telegram poll loop and Unix-socket server
-  router.py     incoming messages: sign-in gate, routing, /launch, /stop
+  router.py     incoming messages: sign-in gate, routing, /launch, /stop, /allow
   identity.py   who's calling: SO_PEERCRED → folder → git repo, plus the name it was given
   auth.py       sign-in state and the GitHub device flow
   github.py     GitHub calls; is_owner() checks the numeric id
   launcher.py   opens a stopped session in a terminal window
+  repos.py      finds git repos under repo_roots, for /allow
   store.py      SQLite state: inboxes, which message came from which session
   telegram.py   small Bot API client (errors never include the token)
   client.py     the `tg` command
   setup_cli.py  claude-tg-setup: init, token, github-app, pair, check
 skill/telegram-me/   the Claude skill sessions load
 systemd/             the user unit (Nice=10, CPUQuota=10%)
-tests/               pytest: sign-in gate, routing, socket end to end, start/stop, secrets
+tests/               pytest: sign-in gate, routing, socket end to end, start/stop, /allow, secrets
 ```
 
 </details>

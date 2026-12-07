@@ -84,6 +84,7 @@ Logs: `journalctl --user -u claude-tg -f` (no message text, no secrets).
   it and tells you. If it says not now, you get its reason. No answer within 10 minutes: it keeps
   running.
 - `/who` lists sessions: running, not running, or launchable. `/login`, `/logout`, `/help`.
+- `/allow oolite` adds a session from Telegram (see below); `/disallow oolite` takes one off.
 - Any command the bot doesn't know gets the full list of commands. They're also in Telegram's "/" menu.
 - 👌 on your message = queued for the session; 👀 = the session has read it; **typing…** at the top of
   the chat = it's working on it (while its Claude is busy; stops when it answers, goes idle, or after 30
@@ -114,6 +115,23 @@ my-app = "~/code/my-app"
 - If it hasn't checked in after 2 minutes, the bot says so: the window may be waiting on a prompt
   at the laptop (e.g. trusting the folder), which can't be answered from Telegram.
 - Each launched session uses your Claude plan's usage, like one started at the laptop.
+
+## Allowing sessions from Telegram (/allow, /disallow)
+
+Set the folders to search in `config.toml` (top level, above `[launch]`):
+
+```toml
+repo_roots = ["~/code"]
+```
+
+- `/allow <name>` looks for a git repo with that name (its origin remote, or a prefix of it) in those
+  folders and up to two levels below them. It replies with the folder it found and **Allow** /
+  **Cancel** buttons. `/allow` on its own lists the repos not yet allowed.
+- **Allow** adds the repo to `allowed_sessions`, and to `[launch]` with that folder (unless it's there
+  already), and it takes effect at once: no restart.
+- `/disallow <name>` takes a session off the allow-list and out of `[launch]`, again after a button.
+- Only repos already on disk can be added: a name, never a path, comes from Telegram. The folder is
+  checked again when you press the button, and `config.toml` is only written if it still parses.
 
 ## Closing sessions from Telegram (/stop)
 
