@@ -328,7 +328,8 @@ def build(cfg: C.Config, token: str, state: Path) -> tuple[Service, Router]:
             log.warning("notify failed: %s", e)
 
     login = LoginManager(cfg.github_client_id, cfg.github_owner_id, cfg.signin_days, GitHub(), auth, notify)
-    router = Router(cfg, bot, store, auth, login, registry, state / "inbox", launcher=Launcher(cfg))
+    router = Router(cfg, bot, store, auth, login, registry, state / "inbox", launcher=Launcher(cfg),
+                    config_dir=C.config_dir())
     return Service(cfg, bot, store, router, registry), router
 
 

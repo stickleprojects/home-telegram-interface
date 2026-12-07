@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import config as C
+from . import repos as R
 from .auth import EXPIRED, OK, AuthStore, LoginManager
 from .config import Config
 from .identity import Registry, base_name
@@ -32,6 +34,8 @@ COMMANDS = [
     ("launch", "<session> [text]: start a session that isn't running, in a window on the laptop"),
     ("stop", "<session>: ask a session to get to a safe point, then close it"),
     ("who", "list sessions: running, not running, or launchable"),
+    ("allow", "<repo>: let a repo on the laptop use the bot (you confirm first)"),
+    ("disallow", "<session>: take a session off the allow-list"),
     ("login", "sign in with GitHub (needed every 7 days)"),
     ("logout", "sign out"),
     ("help", "show this help"),
@@ -58,6 +62,7 @@ STOP_PREFIX = "[claude-tg] "  # every stop request starts with this; nothing els
 
 QUEUED, READ = "👌", "👀"
 MAX_BUTTONS = 8
+MAX_OFFERS = 50  # /allow and /disallow offers kept in memory (only the newest)
 CHECK_IN_SECONDS = 120
 
 
@@ -71,7 +76,10 @@ class Router:
     def __init__(self, cfg: Config, bot: Bot, store: Store, auth: AuthStore, login: LoginManager,
                  registry: Registry, photo_dir: Path, now: Callable[[], float] = time.time,
                  launcher: Launcher | None = None,
-                 schedule: Callable[[float, Callable[[], None]], None] = _timer):
+                 schedule: Callable[[float, Callable[[], None]], None] = _timer,
+                 config_dir: Path | None = None,
+                 find_repos: Callable[[list[str]], dict[str, list[str]]] = R.find_repos,
+                 origin_of: Callable[[Path], str | None] = R.origin_name):
         self.cfg = cfg
         self.bot = bot
         self.store = store
@@ -82,6 +90,13 @@ class Router:
         self.now = now
         self.launcher = launcher
         self.schedule = schedule
+        self.config_dir = config_dir  # None: /allow and /disallow are off (can't save the change)
+        self.find_repos = find_repos
+        self.origin_of = origin_of
+        # offer id -> (action, name, folder). action: "allow"/"disallow" (needs confirming) or
+        # "pick-allow"/"pick-disallow" (a choice from a list, which then asks to confirm).
+        self._offers: dict[int, tuple[str, str, str | None]] = {}
+        self._offer_seq = 0
         self._waiting: dict[str, int] = {}  # session -> number of `tg wait` calls open now
         self._wait_ended: dict[str, float] = {}  # session -> when its last `tg wait` call ended
         self.stop_requests: dict[str, float] = {}  # session -> when /stop was sent
@@ -205,6 +220,12 @@ class Router:
             return
         if cmd == "/stop":
             self._stop_cmd(rest.strip())
+            return
+        if cmd == "/allow":
+            self._allow_cmd(rest.strip())
+            return
+        if cmd == "/disallow":
+            self._disallow_cmd(rest.strip())
             return
 
         if cmd == "/to":
@@ -435,6 +456,9 @@ class Router:
             self._answer(cq, "Send /login first.")
             return
         data = cq.get("data") or ""
+        if data.startswith(("ok:", "pk:", "x:")):
+            self._offer_button(cq, data, msg)
+            return
         if data.startswith("l:") or data == "q:":
             self._launch_button(cq, data, msg)
             return
@@ -486,6 +510,179 @@ class Router:
             self._do_launch(name)
         try:
             self.bot.edit_text(self.owner, msg.get("message_id"), new)
+        except TelegramError as e:
+            log.debug("edit failed: %s", e)
+
+    # -- /allow and /disallow ----------------------------------------------
+    # Only repos already on disk under repo_roots can be allowed: no path ever comes from Telegram.
+    # Nothing changes until the owner presses the confirming button.
+    def _offer(self, action: str, name: str, folder: str | None = None) -> int:
+        self._offer_seq += 1
+        self._offers[self._offer_seq] = (action, name, folder)
+        while len(self._offers) > MAX_OFFERS:
+            del self._offers[min(self._offers)]
+        return self._offer_seq
+
+    def _allow_off(self) -> str | None:
+        if self.config_dir is None:
+            return "/allow and /disallow aren't available here."
+        if not self.cfg.repo_roots:
+            return 'Set repo_roots in config.toml (e.g. repo_roots = ["~/code"]) to use /allow.'
+        return None
+
+    def _allow_cmd(self, wanted: str) -> None:
+        off = self._allow_off()
+        if off:
+            self.say(off)
+            return
+        found = self.find_repos(self.cfg.repo_roots)
+        if not wanted:
+            names = sorted(n for n in found if not self.cfg.is_allowed(n))
+            if not names:
+                self.say("Every repo I can find is allowed already.")
+                return
+            rows = [[{"text": n, "callback_data": f"pk:{self._offer('pick-allow', n)}"}]
+                    for n in names[:MAX_BUTTONS * 2]]
+            more = f" (the first {MAX_BUTTONS * 2} of {len(names)}; name one to see others)" \
+                if len(names) > MAX_BUTTONS * 2 else ""
+            self.say(f"Which repo should I allow?{more}", reply_markup={"inline_keyboard": rows})
+            return
+        if wanted in found:
+            matches = [wanted]
+        else:
+            low = wanted.lower()
+            matches = sorted(n for n in found if n.lower() == low) or sorted(
+                n for n in found if n.lower().startswith(low))
+        if not matches:
+            self.say(f"I can't find a git repo called {wanted} in {', '.join(self.cfg.repo_roots)}.")
+            return
+        if len(matches) > 1:
+            rows = [[{"text": n, "callback_data": f"pk:{self._offer('pick-allow', n)}"}]
+                    for n in matches[:MAX_BUTTONS * 2]]
+            self.say(f"More than one repo starts with {wanted}. Which one?", reply_markup={"inline_keyboard": rows})
+            return
+        self._confirm_allow(matches[0], found)
+
+    def _confirm_allow(self, name: str, found: dict[str, list[str]]) -> None:
+        if self.cfg.is_allowed(name):
+            self.say(f"{name} is allowed already.")
+            return
+        folders = found.get(name) or []
+        if not folders:
+            self.say(f"I can't find {name} any more.")
+            return
+        folder = folders[0]
+        others = f"\n(Also checked out at: {', '.join(folders[1:])}.)" if len(folders) > 1 else ""
+        launch = (f"\n/launch will open it in {self.cfg.launch[name]}." if name in self.cfg.launch
+                  else f"\n/launch will open it in {folder}.")
+        oid = self._offer("allow", name, folder)
+        self.say(f"Found {name} at {folder}.{others}{launch}\nAllow it to use the bot?",
+                 reply_markup={"inline_keyboard": [[{"text": "✅ Allow", "callback_data": f"ok:{oid}"},
+                                                    {"text": "Cancel", "callback_data": f"x:{oid}"}]]})
+
+    def _disallow_cmd(self, wanted: str) -> None:
+        if self.config_dir is None:
+            self.say("/allow and /disallow aren't available here.")
+            return
+        allowed = list(self.cfg.allowed_sessions)
+        if not wanted:
+            if not allowed:
+                self.say("Nothing is allowed.")
+                return
+            rows = [[{"text": n, "callback_data": f"pk:{self._offer('pick-disallow', n)}"}]
+                    for n in sorted(allowed)[:MAX_BUTTONS * 2]]
+            self.say("Which session should I take off the allow-list?", reply_markup={"inline_keyboard": rows})
+            return
+        low = wanted.lower()
+        matches = [wanted] if wanted in allowed else (
+            sorted(n for n in allowed if n.lower() == low) or sorted(n for n in allowed if n.lower().startswith(low)))
+        if not matches:
+            self.say(f"{wanted} isn't on the allow-list.")
+            return
+        if len(matches) > 1:
+            self.say(f"More than one session starts with {wanted}: {', '.join(matches)}. Use the full name.")
+            return
+        self._confirm_disallow(matches[0])
+
+    def _confirm_disallow(self, name: str) -> None:
+        if not self.cfg.is_allowed(name):
+            self.say(f"{name} isn't on the allow-list.")
+            return
+        oid = self._offer("disallow", name)
+        self.say(f"Take {name} off the allow-list? It won't be able to message you or get your messages, "
+                 f"and /launch won't start it.",
+                 reply_markup={"inline_keyboard": [[{"text": "Remove", "callback_data": f"ok:{oid}"},
+                                                    {"text": "Cancel", "callback_data": f"x:{oid}"}]]})
+
+    def _offer_button(self, cq: dict, data: str, msg: dict) -> None:
+        kind, _, oid = data.partition(":")
+        offer = self._offers.pop(int(oid), None) if oid.isdigit() else None
+        if not offer:
+            self._answer(cq, "That's out of date: send the command again.")
+            return
+        action, name, folder = offer
+        if kind == "x":
+            self._answer(cq, "Cancelled")
+            self._edit(msg, "Cancelled: nothing changed.")
+            return
+        if kind == "pk":
+            self._answer(cq, "")
+            if action == "pick-allow" and not self._allow_off():
+                self._confirm_allow(name, self.find_repos(self.cfg.repo_roots))
+            elif action == "pick-disallow":
+                self._confirm_disallow(name)
+            return
+        if action == "allow":
+            self._answer(cq, "")
+            self._edit(msg, self._do_allow(name, folder))
+        elif action == "disallow":
+            self._answer(cq, "")
+            self._edit(msg, self._do_disallow(name))
+        else:
+            self._answer(cq, "")
+
+    def _do_allow(self, name: str, folder: str | None) -> str:
+        if self.config_dir is None or not folder:
+            return "Nothing changed."
+        if self.cfg.is_allowed(name):
+            return f"{name} is allowed already."
+        # Check again: the folder could have changed since the offer.
+        if not Path(folder).is_dir() or self.origin_of(Path(folder)) != name:
+            return f"{folder} isn't {name} any more. Nothing changed."
+        try:
+            C.save_allowed(self.config_dir, self.cfg.allowed_sessions + [name])
+            if name not in self.cfg.launch:
+                C.set_launch(self.config_dir, name, folder)
+        except (OSError, ValueError) as e:  # tomllib.TOMLDecodeError is a ValueError
+            log.warning("couldn't save /allow %s: %s", name, e)
+            return f"Couldn't update config.toml, so {name} isn't allowed. (Error: {type(e).__name__})"
+        # The config object is shared with the service and launcher: change it in place.
+        self.cfg.allowed_sessions.append(name)
+        self.cfg.launch.setdefault(name, folder)
+        log.info("allowed %s from Telegram", name)
+        return (f"✅ {name} is allowed. A session in {folder} can use the bot now, and /launch {name} "
+                f"can start it.")
+
+    def _do_disallow(self, name: str) -> str:
+        if self.config_dir is None:
+            return "Nothing changed."
+        if not self.cfg.is_allowed(name):
+            return f"{name} isn't on the allow-list."
+        try:
+            C.save_allowed(self.config_dir, [n for n in self.cfg.allowed_sessions if n != name])
+            C.remove_launch(self.config_dir, name)
+        except (OSError, ValueError) as e:
+            log.warning("couldn't save /disallow %s: %s", name, e)
+            return f"Couldn't update config.toml, so {name} is still allowed. (Error: {type(e).__name__})"
+        while name in self.cfg.allowed_sessions:
+            self.cfg.allowed_sessions.remove(name)
+        self.cfg.launch.pop(name, None)
+        log.info("disallowed %s from Telegram", name)
+        return f"🚫 {name} is off the allow-list."
+
+    def _edit(self, msg: dict, text: str) -> None:
+        try:
+            self.bot.edit_text(self.owner, msg.get("message_id"), text)
         except TelegramError as e:
             log.debug("edit failed: %s", e)
 
